@@ -256,7 +256,8 @@ internal static class SMAPIInstaller
 
             if (smapiDllEntry is null || hasSmapiInternal is false)
             {
-                error = "This zip is not an Android SMAPI build (missing StardewModdingAPI.dll or smapi-internal/).";
+                error = $"Not accepted. dll={smapiDllEntry is not null}, internal={hasSmapiInternal}\n"
+    + string.Join("\n", zip.Entries.Take(15).Select(e => e.FullName));
                 return false;
             }
 
