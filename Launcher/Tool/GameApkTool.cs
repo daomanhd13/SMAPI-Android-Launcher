@@ -9,8 +9,8 @@ internal static class GameApkTool
 {
     public const string GamePlayStorePackageName = "com.chucklefish.stardewvalley";
     public const string GameGalaxyStorePackageName = "com.chucklefish.stardewvalleysamsung";
-    static bool IsGameFromPlayStore = false;
-    static bool IsGameFromGalaxyStore = false;
+    static bool IsGameFromPlayStore = true;
+    static bool IsGameFromGalaxyStore = true;
     static PackageInfo _currentPackageInfo;
     public static string GameInstalledFromStoreName => IsGameFromPlayStore ? "Play Store" : IsGameFromGalaxyStore ? "Galaxy Store" : "Unknown";
 
