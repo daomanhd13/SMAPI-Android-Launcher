@@ -20,7 +20,7 @@ internal static class GameApkTool
         Console.WriteLine("Initialize Stardew Apk Tool");
         var playStore = ApkTool.GetPackageInfo(GamePlayStorePackageName);
         var samsung = ApkTool.GetPackageInfo(GameGalaxyStorePackageName);
-
+        /*
         //select samsung first, better for debug, test app
         if (samsung != null)
         {
@@ -33,7 +33,7 @@ internal static class GameApkTool
             _currentPackageInfo = playStore;
             IsGameFromPlayStore = true;
             Console.WriteLine("Game Install From Play Store");
-        }
+        }*/
     }
 
     public static PackageInfo CurrentPackageInfo => _currentPackageInfo;
