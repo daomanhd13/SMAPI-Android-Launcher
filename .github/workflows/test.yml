@@ -34,7 +34,7 @@ jobs:
           import sys
           import lz4.block
 
-          SOURCE = "launcher/libassemblies.arm64-v8a.blob.so"
+          SOURCE = "libassemblies.arm64-v8a.blob.so"
           OUTPUT = "Assemblies-1.6.15.3"
 
           NAMES = [
