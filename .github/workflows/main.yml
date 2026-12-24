@@ -65,7 +65,8 @@ jobs:
         run: |
           jq '.sdk = {version: env.DOTNET_SDK, rollForward: "disable"}' global.json > g && mv g global.json
           dotnet --version
-          dotnet workload install android
+          dotnet workload install android --version 9.0.312
+          ls "$DOTNET_INSTALL_DIR/packs/Microsoft.NETCore.App.Runtime.Mono.android-arm64"
 
       - name: Install custom Mono runtime
         working-directory: launcher
