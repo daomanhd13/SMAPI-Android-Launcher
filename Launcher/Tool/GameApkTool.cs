@@ -9,32 +9,37 @@ internal static class GameApkTool
 {
     public const string GamePlayStorePackageName = "com.chucklefish.stardewvalley";
     public const string GameGalaxyStorePackageName = "com.chucklefish.stardewvalleysamsung";
-    static bool IsGameFromPlayStore = true;
-    static bool IsGameFromGalaxyStore = true;
+    static bool IsGameFromPlayStore = false;
+    static bool IsGameFromGalaxyStore = false;
     static PackageInfo _currentPackageInfo;
     public static string GameInstalledFromStoreName => IsGameFromPlayStore ? "Play Store" : IsGameFromGalaxyStore ? "Galaxy Store" : "Unknown";
 
     //init at first SDK
     static GameApkTool()
+{
+    Console.WriteLine("Initialize Stardew Apk Tool");
+
+    IsGameFromPlayStore = false;
+    IsGameFromGalaxyStore = false;
+
+    var playStore = ApkTool.GetPackageInfo(GamePlayStorePackageName);
+    var samsung = ApkTool.GetPackageInfo(GameGalaxyStorePackageName);
+
+    if (samsung != null)
     {
-        Console.WriteLine("Initialize Stardew Apk Tool");
-        var playStore = ApkTool.GetPackageInfo(GamePlayStorePackageName);
-        var samsung = ApkTool.GetPackageInfo(GameGalaxyStorePackageName);
-        /*
-        //select samsung first, better for debug, test app
-        if (samsung != null)
-        {
-            _currentPackageInfo = samsung;
-            IsGameFromGalaxyStore = true;
-            Console.WriteLine("Game Install From Galaxy Store");
-        }
-        else if (playStore != null)
-        {
-            _currentPackageInfo = playStore;
-            IsGameFromPlayStore = true;
-            Console.WriteLine("Game Install From Play Store");
-        }*/
+        _currentPackageInfo = samsung;
+        IsGameFromGalaxyStore = true;
     }
+    else if (playStore != null)
+    {
+        _currentPackageInfo = playStore;
+        IsGameFromPlayStore = true;
+    }
+    else
+    {
+        _currentPackageInfo = null;
+    }
+}
 
     public static PackageInfo CurrentPackageInfo => _currentPackageInfo;
 
