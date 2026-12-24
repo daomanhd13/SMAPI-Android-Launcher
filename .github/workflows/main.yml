@@ -34,12 +34,17 @@ jobs:
         with:
           repository: ${{ vars.ASSEMBLIES_REPO }}
           token: ${{ secrets.ASSEMBLIES_TOKEN }}
-          path: Assemblies-1.6.15.3
+          path: assemblies-repo
 
-      - name: Check game DLLs
+      - name: Copy game DLLs into place
         run: |
+          echo "Files received:"
+          find assemblies-repo -type f -not -path '*/.git/*'
+          mkdir -p Assemblies-1.6.15.3
           for f in MonoGame.Framework StardewValley StardewValley.GameData; do
-            test -f "Assemblies-1.6.15.3/$f.dll" || { echo "::error::Missing $f.dll"; exit 1; }
+            src=$(find assemblies-repo -type f -name "$f.dll" -print -quit)
+            test -n "$src" || { echo "::error::Missing $f.dll"; exit 1; }
+            cp "$src" Assemblies-1.6.15.3/
           done
 
       # A private install dir keeps the runner's newer SDKs out of the build
