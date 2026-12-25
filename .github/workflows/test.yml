@@ -125,30 +125,37 @@ jobs:
                "            RenderThreadTool.Apply(harmony);\n            _gameReady = true;\n")
 
           # 3. Nạp game 500 ms sau lần đầu nhận focus
-          # Màn đen: view của game được thêm sau khi cửa sổ đã có focus,
-          # nên tạo lại surface và báo focus một lần nữa
+          # Màn đen: tự chuyển sang màn hình phụ rồi quay lại, giống như mở lại từ recents
           helpers += """    void LaunchAndRefresh()
               {
                   LaunchGame();
-                  Window!.DecorView.PostDelayed(RefreshGameView, 1000);
-              }
-
-              void RefreshGameView()
-              {
-                  var content = FindViewById(global::Android.Resource.Id.Content) as global::Android.Views.ViewGroup;
-                  var view = content?.GetChildAt(0);
-                  if (view is null || IsFinishing || IsDestroyed)
-                      return;
-
-                  view.Visibility = global::Android.Views.ViewStates.Gone;
-                  view.Post(() =>
+                  Window!.DecorView.PostDelayed(() =>
                   {
-                      view.Visibility = global::Android.Views.ViewStates.Visible;
-                      view.RequestFocus();
-                      Window!.DecorView.DispatchWindowFocusChanged(true);
-                  });
+                      if (!IsFinishing && !IsDestroyed)
+                          StartActivity(new global::Android.Content.Intent(this, typeof(RefreshActivity)));
+                  }, 3000);
               }
 
+          """
+          s += """
+          [Activity(
+              TaskAffinity = "abc.smapi.gameloader.refresh",
+              ExcludeFromRecents = true,
+              ScreenOrientation = ScreenOrientation.SensorLandscape)]
+          public class RefreshActivity : global::Android.App.Activity
+          {
+              protected override void OnCreate(global::Android.OS.Bundle? state)
+              {
+                  base.OnCreate(state);
+                  new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!).PostDelayed(() =>
+                  {
+                      var back = new global::Android.Content.Intent(this, typeof(SMAPIActivity));
+                      back.AddFlags(global::Android.Content.ActivityFlags.ReorderToFront);
+                      StartActivity(back);
+                      Finish();
+                  }, 800);
+              }
+          }
           """
 
           head = "    public override void OnWindowFocusChanged(bool hasFocus)\n"
