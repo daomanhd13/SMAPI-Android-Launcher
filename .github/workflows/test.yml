@@ -86,35 +86,54 @@ jobs:
           test -f "$dir/libmonosgen-2.0.so"
           cp SharedLibs/native/arm64-v8a/libmonosgen-2.0.so "$dir/"
 
-      # Sửa ANR: nạp game ngoài UI thread. Đã sửa trong repo rồi thì bỏ qua
+      # Sửa ANR: chờ cửa sổ game nhận focus rồi mới nạp game, vẫn chạy trên UI thread
       - name: Patch startup ANR
         working-directory: launcher
         run: |
           python3 - <<'PY'
+          import re
+
           p = "Launcher/Game/SMAPIActivity.cs"
           s = open(p, "rb").read().decode("utf-8").replace("\r\n", "\n")
-          if "async void LaunchGame()" in s:
+
+          if "_launchScheduled" in s:
               raise SystemExit(0)
 
-          start = "            //ready to use all assemblies & references\n"
-          end = "            //setup Activity\n"
-          if s.count("    void LaunchGame()\n") != 1 or s.count(start) != 1 or s.count(end) != 1:
-              raise SystemExit("::error::SMAPIActivity.cs changed, patch not applied")
+          def swap(old, new):
+              global s
+              if s.count(old) != 1:
+                  raise SystemExit(f"::error::SMAPIActivity.cs changed, patch not applied: {old!r}")
+              s = s.replace(old, new)
 
-          new = """            await System.Threading.Tasks.Task.Run(() =>
-                      {
-                          var harmony = new Harmony("Launcher");
-                          harmony.PatchAll();
-                          Console.WriteLine("harmony.PatchAll()");
-                          GameAssemblyManager.LoadAssembly(GameAssemblyManager.StardewDllName);
-                          RenderThreadTool.Apply(harmony);
-                      });
-                      if (IsFinishing || IsDestroyed)
-                          return;
+          # 1. Không nạp game ngay trong OnCreate
+          swap("        //ready\n        LaunchGame();\n", "")
 
-          """
-          s = s[:s.index(start)] + new + s[s.index(end):]
-          s = s.replace("    void LaunchGame()\n", "    async void LaunchGame()\n")
+          # 2. OnResume/OnPause không được đụng Game1 trước khi nạp StardewValley.dll
+          block = r"        var game = _game1;\n        if \(game != null\)\n        \{\n.*?\n        \}\n"
+          found = re.findall(block, s, re.S)
+          if len(found) != 2:
+              raise SystemExit("::error::OnResume/OnPause changed, patch not applied")
+          names = ["ResumeGame", "PauseGame"]
+          helpers = ""
+          for name, body in zip(names, found):
+              s = s.replace(body, f"        if (_gameReady) {name}();\n", 1)
+              helpers += ("    [System.Runtime.CompilerServices.MethodImpl("
+                          "System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]\n"
+                          f"    void {name}()\n    {{\n{body}    }}\n\n")
+
+          swap("            RenderThreadTool.Apply(harmony);\n",
+               "            RenderThreadTool.Apply(harmony);\n            _gameReady = true;\n")
+
+          # 3. Nạp game 500 ms sau lần đầu nhận focus
+          head = "    public override void OnWindowFocusChanged(bool hasFocus)\n"
+          swap(head, "    bool _launchScheduled;\n    bool _gameReady;\n\n" + helpers + head)
+          swap("        base.OnWindowFocusChanged(hasFocus);\n",
+               "        base.OnWindowFocusChanged(hasFocus);\n"
+               "        if (hasFocus && !_launchScheduled)\n"
+               "        {\n"
+               "            _launchScheduled = true;\n"
+               "            Window!.DecorView.PostDelayed(LaunchGame, 500);\n"
+               "        }\n")
           open(p, "wb").write(s.encode("utf-8"))
           PY
 
