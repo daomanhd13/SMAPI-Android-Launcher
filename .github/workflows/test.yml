@@ -125,6 +125,32 @@ jobs:
                "            RenderThreadTool.Apply(harmony);\n            _gameReady = true;\n")
 
           # 3. Nạp game 500 ms sau lần đầu nhận focus
+          # Màn đen: view của game được thêm sau khi cửa sổ đã có focus,
+          # nên tạo lại surface và báo focus một lần nữa
+          helpers += """    void LaunchAndRefresh()
+              {
+                  LaunchGame();
+                  Window!.DecorView.PostDelayed(RefreshGameView, 1000);
+              }
+
+              void RefreshGameView()
+              {
+                  var content = FindViewById(global::Android.Resource.Id.Content) as global::Android.Views.ViewGroup;
+                  var view = content?.GetChildAt(0);
+                  if (view is null || IsFinishing || IsDestroyed)
+                      return;
+
+                  view.Visibility = global::Android.Views.ViewStates.Gone;
+                  view.Post(() =>
+                  {
+                      view.Visibility = global::Android.Views.ViewStates.Visible;
+                      view.RequestFocus();
+                      Window!.DecorView.DispatchWindowFocusChanged(true);
+                  });
+              }
+
+          """
+
           head = "    public override void OnWindowFocusChanged(bool hasFocus)\n"
           swap(head, "    bool _launchScheduled;\n    bool _gameReady;\n\n" + helpers + head)
           swap("        base.OnWindowFocusChanged(hasFocus);\n",
@@ -132,7 +158,7 @@ jobs:
                "        if (hasFocus && !_launchScheduled)\n"
                "        {\n"
                "            _launchScheduled = true;\n"
-               "            Window!.DecorView.PostDelayed(LaunchGame, 500);\n"
+               "            Window!.DecorView.PostDelayed(LaunchAndRefresh, 500);\n"
                "        }\n")
           open(p, "wb").write(s.encode("utf-8"))
           PY
