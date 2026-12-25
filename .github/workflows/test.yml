@@ -1,412 +1,174 @@
-
-name: test1
+name: Build SMAPI Launcher
 
 on:
   push:
     branches: [master]
-
   workflow_dispatch:
-    inputs:
-      configuration:
-        type: choice
-        options: [Release, Dev]
-        default: Release
 
 permissions:
   contents: write
 
 env:
-  DOTNET_SDK: '9.0.312'
   RUNTIME_PACK: '9.0.14'
-  CONFIG: ${{ inputs.configuration || 'Release' }}
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-
     steps:
-      # 1. Checkout launcher repository
-      - name: Checkout launcher
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           path: launcher
           fetch-depth: 0
 
-      # 2. Extract three game DLLs from committed ELF assembly store
       - name: Extract game DLLs
         run: |
-          set -euo pipefail
-
           python3 -m pip install --quiet lz4
-
           python3 - <<'PY'
-          import os
-          import struct
-          import sys
-          from pathlib import Path
-          import lz4.block
+          import struct, pathlib, lz4.block
 
-          FILENAME = "libassemblies.arm64-v8a.blob.so"
+          need = {"MonoGame.Framework", "StardewValley", "StardewValley.GameData"}
+          elf = pathlib.Path("launcher/libassemblies.arm64-v8a.blob.so").read_bytes()
 
-          NAMES = [
-              "MonoGame.Framework",
-              "StardewValley",
-              "StardewValley.GameData"
-          ]
+          # Tìm section "payload" trong file ELF64
+          shoff = struct.unpack_from("<Q", elf, 40)[0]
+          entsize, num, strndx = struct.unpack_from("<HHH", elf, 58)
+          secs = [struct.unpack_from("<IIQQQQ", elf, shoff + i * entsize) for i in range(num)]
+          names = secs[strndx][4]
+          data = next(elf[s[4]:s[4] + s[5]] for s in secs
+                      if elf[names + s[0]:].startswith(b"payload\0"))
+          assert data[:4] == b"XABA"
 
-          OUTPUT = Path(os.environ["GITHUB_WORKSPACE"]) / "Assemblies-1.6.15.3"
+          # Assembly store v2
+          count, _, index_size = struct.unpack_from("<III", data, 8)
+          desc = 20 + index_size
+          pos = desc + count * 28
+          out = pathlib.Path("Assemblies-1.6.15.3")
+          out.mkdir()
 
-          # Locate the committed file regardless of the current directory.
-          workspace = Path(os.environ["GITHUB_WORKSPACE"])
-          expected = workspace / "launcher" / FILENAME
+          for i in range(count):
+              n = struct.unpack_from("<I", data, pos)[0]
+              name = data[pos + 4:pos + 4 + n].decode().removesuffix(".dll")
+              pos += 4 + n
+              if name not in need:
+                  continue
+              off, size = struct.unpack_from("<II", data, desc + i * 28 + 4)
+              blob = data[off:off + size]
+              if blob[:4] == b"XALZ":
+                  raw = struct.unpack_from("<I", blob, 8)[0]
+                  blob = lz4.block.decompress(blob[12:], uncompressed_size=raw)
+              (out / f"{name}.dll").write_bytes(blob)
+              need.discard(name)
 
-          if expected.is_file():
-              SOURCE = expected
-          else:
-              matches = [
-                  p for p in workspace.rglob(FILENAME)
-                  if ".git" not in p.parts
-              ]
-
-              if len(matches) != 1:
-                  print(f"::error::Expected exactly one {FILENAME}")
-                  print(f"Expected location: {expected}")
-                  print("Matching files:", matches)
-                  print("Launcher root contents:")
-
-                  launcher = workspace / "launcher"
-                  if launcher.exists():
-                      for item in launcher.iterdir():
-                          print(" ", item.name)
-
-                  sys.exit(1)
-
-              SOURCE = matches[0]
-
-          print(f"Source: {SOURCE}")
-
-          def extract_payload(data):
-              if data[:4] != b"\x7fELF":
-                  raise ValueError("Source is not an ELF file")
-
-              if data[4] != 2:
-                  raise ValueError("Only ELF64 is supported")
-
-              if data[5] != 1:
-                  raise ValueError("Only little-endian ELF is supported")
-
-              shoff = struct.unpack_from("<Q", data, 40)[0]
-              shentsize, shnum, shstrndx = struct.unpack_from(
-                  "<HHH", data, 58
-              )
-
-              if shentsize < 64 or shstrndx >= shnum:
-                  raise ValueError("Invalid ELF section table")
-
-              if shoff + shentsize * shnum > len(data):
-                  raise ValueError("ELF section table exceeds file size")
-
-              sections = [
-                  struct.unpack_from(
-                      "<IIQQQQ", data, shoff + i * shentsize
-                  )
-                  for i in range(shnum)
-              ]
-
-              string_section = sections[shstrndx]
-              strings_offset = string_section[4]
-              strings_size = string_section[5]
-
-              if strings_offset + strings_size > len(data):
-                  raise ValueError("Invalid ELF string table")
-
-              for section in sections:
-                  name_offset = section[0]
-                  name_start = strings_offset + name_offset
-
-                  if name_start >= strings_offset + strings_size:
-                      continue
-
-                  name_end = data.find(
-                      b"\0",
-                      name_start,
-                      strings_offset + strings_size
-                  )
-
-                  if name_end < 0:
-                      continue
-
-                  name = data[name_start:name_end]
-
-                  if name == b"payload":
-                      offset = section[4]
-                      size = section[5]
-
-                      if offset + size > len(data):
-                          raise ValueError("Payload exceeds ELF file size")
-
-                      print(f"ELF payload found: {size} bytes")
-                      return data[offset:offset + size]
-
-              raise ValueError("ELF payload section not found")
-
-          def extract_store(data):
-              if data[:4] != b"XABA":
-                  raise ValueError(
-                      f"Invalid assembly store magic: {data[:4]!r}"
-                  )
-
-              local_count, global_count, index_size = (
-                  struct.unpack_from("<III", data, 8)
-              )
-
-              print(
-                  f"Assembly store: {local_count} local entries, "
-                  f"{global_count} global entries"
-              )
-
-              descriptor_start = 20 + index_size
-              name_start = descriptor_start + local_count * 28
-
-              if name_start > len(data):
-                  raise ValueError("Invalid assembly descriptor table")
-
-              found = {}
-
-              for i in range(local_count):
-                  descriptor = descriptor_start + i * 28
-
-                  offset, length = struct.unpack_from(
-                      "<II", data, descriptor + 4
-                  )
-
-                  if offset + length > len(data):
-                      raise ValueError(
-                          f"Assembly data out of range at entry {i}"
-                      )
-
-                  if name_start + 4 > len(data):
-                      raise ValueError("Assembly name table is truncated")
-
-                  name_length = struct.unpack_from(
-                      "<I", data, name_start
-                  )[0]
-
-                  name_start += 4
-
-                  if name_start + name_length > len(data):
-                      raise ValueError("Invalid assembly name length")
-
-                  name = data[
-                      name_start:name_start + name_length
-                  ].decode("utf-8").removesuffix(".dll")
-
-                  name_start += name_length
-
-                  blob = data[offset:offset + length]
-
-                  if blob[:4] == b"XALZ":
-                      if len(blob) < 12:
-                          raise ValueError(f"Invalid XALZ data: {name}")
-
-                      uncompressed_size = struct.unpack_from(
-                          "<I", blob, 8
-                      )[0]
-
-                      blob = lz4.block.decompress(
-                          blob[12:],
-                          uncompressed_size=uncompressed_size
-                      )
-
-                  if name in NAMES:
-                      if blob[:2] != b"MZ":
-                          raise ValueError(
-                              f"{name} is not a valid PE assembly"
-                          )
-
-                      found[name] = blob
-                      print(f"Extracted {name}: {len(blob)} bytes")
-
-              return found
-
-          try:
-              data = SOURCE.read_bytes()
-              store_data = extract_payload(data)
-              found = extract_store(store_data)
-
-              missing = [name for name in NAMES if name not in found]
-
-              if missing:
-                  print("::error::Missing assemblies: " + ", ".join(missing))
-                  sys.exit(1)
-
-              OUTPUT.mkdir(parents=True, exist_ok=True)
-
-              for name in NAMES:
-                  target = OUTPUT / f"{name}.dll"
-                  target.write_bytes(found[name])
-                  print(f"OK: {target}")
-
-              print("All three DLLs extracted successfully.")
-
-          except Exception as e:
-              print(f"::error::Extraction failed: {e}")
-              raise
+          if need:
+              raise SystemExit(f"::error::Missing: {sorted(need)}")
           PY
 
-      # 3. Set private .NET installation directory
       - name: Set dotnet install dir
         run: echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: ${{ env.DOTNET_SDK }}
+          dotnet-version: '9.0.312'
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      # 4. Install Android workload
-      - name: Pin SDK and install Android workload
+      - name: Install Android workload and custom Mono
         working-directory: launcher
         run: |
-          jq '.sdk = {version: env.DOTNET_SDK, rollForward: "disable"}' global.json > g
+          jq '.sdk = {version: "9.0.312", rollForward: "disable"}' global.json > g
           mv g global.json
-
-          dotnet --version
           dotnet workload install android --version 9.0.312
-
-      # 5. Install custom Mono runtime
-      - name: Install custom Mono runtime
-        working-directory: launcher
-        run: |
           dir="$DOTNET_INSTALL_DIR/packs/Microsoft.NETCore.App.Runtime.Mono.android-arm64/$RUNTIME_PACK/runtimes/android-arm64/native"
-
-          if [ ! -f "$dir/libmonosgen-2.0.so" ]; then
-            echo "::error::Runtime pack $RUNTIME_PACK not found"
-            ls "$DOTNET_INSTALL_DIR/packs" || true
-            exit 1
-          fi
-
+          test -f "$dir/libmonosgen-2.0.so"
           cp SharedLibs/native/arm64-v8a/libmonosgen-2.0.so "$dir/"
 
-      # 6. Install Android SDK dependencies
-      - name: Install Android SDK dependencies
-        working-directory: launcher
-        run: |
-          dotnet build Launcher/Launcher.csproj \
-            -t:InstallAndroidDependencies \
-            -c "$CONFIG" \
-            -p:AndroidSdkDirectory="$ANDROID_HOME" \
-            -p:JavaSdkDirectory="$JAVA_HOME" \
-            -p:AcceptAndroidSDKLicenses=True
-
-      # 7. Relax SMAPI checks
-      - name: Relax SMAPI checks
+      # Sửa ANR: nạp game ngoài UI thread. Đã sửa trong repo rồi thì bỏ qua
+      - name: Patch startup ANR
         working-directory: launcher
         run: |
           python3 - <<'PY'
-          import re
+          p = "Launcher/Game/SMAPIActivity.cs"
+          s = open(p, "rb").read().decode("utf-8").replace("\r\n", "\n")
+          if "async void LaunchGame()" in s:
+              raise SystemExit(0)
 
-          p = 'Launcher/UI/SMAPIInstaller.cs'
-          s = open(p, encoding='utf-8-sig').read()
+          start = "            //ready to use all assemblies & references\n"
+          end = "            //setup Activity\n"
+          if s.count("    void LaunchGame()\n") != 1 or s.count(start) != 1 or s.count(end) != 1:
+              raise SystemExit("::error::SMAPIActivity.cs changed, patch not applied")
 
-          s, a = re.subn(
-              r'(MinimumRequiredVersion \{ get; \} = new)\(4, 5, 2, 3\)',
-              r'\1(0, 0, 0, 0)',
-              s
-          )
+          new = """            await System.Threading.Tasks.Task.Run(() =>
+                      {
+                          var harmony = new Harmony("Launcher");
+                          harmony.PatchAll();
+                          Console.WriteLine("harmony.PatchAll()");
+                          GameAssemblyManager.LoadAssembly(GameAssemblyManager.StardewDllName);
+                          RenderThreadTool.Apply(harmony);
+                      });
+                      if (IsFinishing || IsDestroyed)
+                          return;
 
-          s, b = re.subn(
-              r'error = "This zip contains a non-Android StardewModdingAPI\.dll\.";\s*return false;',
-              'Console.WriteLine("SMAPI zip has no AndroidBuildInfo, installing anyway");',
-              s
-          )
-
-          if (a, b) != (1, 1):
-              raise SystemExit(
-                  f'::error::Upstream code changed, patch not applied: {(a, b)}'
-              )
-
-          open(p, 'w', encoding='utf-8').write(s)
-          print('SMAPI checks relaxed')
+          """
+          s = s[:s.index(start)] + new + s[s.index(end):]
+          s = s.replace("    void LaunchGame()\n", "    async void LaunchGame()\n")
+          open(p, "wb").write(s.encode("utf-8"))
           PY
 
-      # 8. Build launcher APK
+      # Có secret KEYSTORE_B64 thì ký bằng khoá cố định, không thì dùng debug key
       - name: Build APK
         working-directory: launcher
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+          STORE_PASS: ${{ secrets.STORE_PASS }}
         run: |
-          dotnet build Launcher/Launcher.csproj \
-            -c "$CONFIG" \
-            -p:AndroidSdkDirectory="$ANDROID_HOME" \
-            -p:JavaSdkDirectory="$JAVA_HOME"
+          sdk=(-p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME")
+          sign=()
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            sign=(-p:AndroidKeyStore=true
+                  -p:AndroidSigningKeyStore="$RUNNER_TEMP/release.keystore"
+                  -p:AndroidSigningKeyAlias="$KEY_ALIAS"
+                  -p:AndroidSigningKeyPass=env:KEY_PASS
+                  -p:AndroidSigningStorePass=env:STORE_PASS)
+          fi
+          dotnet build Launcher/Launcher.csproj -t:InstallAndroidDependencies -c Release \
+            "${sdk[@]}" -p:AcceptAndroidSDKLicenses=True
+          dotnet build Launcher/Launcher.csproj -c Release "${sdk[@]}" "${sign[@]}"
 
-      # 9. Verify custom runtime
-      - name: Verify custom runtime is in the APK
+      - name: Verify custom runtime
         working-directory: launcher
         run: |
-          set -euo pipefail
+          apk=Launcher/bin/Release/net9.0-android/abc.smapi.gameloader-Signed.apk
+          unzip -p "$apk" lib/arm64-v8a/libmonosgen-2.0.so > "$RUNNER_TEMP/apk.so"
+          build_id() { readelf -n "$1" | awk '/Build ID/ {print $3}'; }
+          want=$(build_id SharedLibs/native/arm64-v8a/libmonosgen-2.0.so)
+          test -n "$want"
+          test "$(build_id "$RUNNER_TEMP/apk.so")" = "$want"
 
-          apk="Launcher/bin/$CONFIG/net9.0-android/abc.smapi.gameloader-Signed.apk"
-
-          unzip -p "$apk" lib/arm64-v8a/libmonosgen-2.0.so \
-            > "$RUNNER_TEMP/apk.so"
-
-          id() {
-            readelf -n "$1" | awk '/Build ID/ {print $3}'
-          }
-
-          test "$(id "$RUNNER_TEMP/apk.so")" = \
-               "$(id SharedLibs/native/arm64-v8a/libmonosgen-2.0.so)" \
-            || {
-              echo "::error::APK contains the stock Mono runtime"
-              exit 1
-            }
-
-          echo "Custom Mono runtime verified."
-
-      # 10. Upload APK
       - uses: actions/upload-artifact@v6
         with:
-          name: SMAPI-Launcher-${{ env.CONFIG }}-${{ github.run_number }}
-          path: launcher/Launcher/bin/${{ env.CONFIG }}/net9.0-android/*-Signed.apk
+          name: SMAPI-Launcher-${{ github.run_number }}
+          path: launcher/Launcher/bin/Release/net9.0-android/*-Signed.apk
           if-no-files-found: error
 
-      # 11. Publish GitHub release
       - name: Publish GitHub release
-        if: env.CONFIG == 'Release'
         working-directory: launcher
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-
           version=$(grep -oPm1 '(?<=<ApplicationDisplayVersion>)[^<]+' Launcher/Launcher.csproj)
           tag="v$version-build.$GITHUB_RUN_NUMBER"
-
-          prev=$(git tag --list 'v*-build.*' --sort=-creatordate | grep -vx "$tag" | head -n 1 || true)
-
-          {
-            echo "## Changes"
-
-            if [ -n "$prev" ]; then
-              git log "$prev..HEAD" --no-merges --pretty='- %s (%h)'
-            else
-              git log -20 --no-merges --pretty='- %s (%h)'
-            fi
-          } > "$RUNNER_TEMP/notes.md"
-
           apk="$RUNNER_TEMP/SMAPI-Launcher-$version-$GITHUB_RUN_NUMBER.apk"
-
           cp Launcher/bin/Release/net9.0-android/*-Signed.apk "$apk"
-
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$apk" --clobber
           else
-            gh release create "$tag" "$apk" \
-              --target "$GITHUB_SHA" \
-              --title "SMAPI Launcher $version (build $GITHUB_RUN_NUMBER)" \
-              --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" "$apk" --target "$GITHUB_SHA" \
+              --title "SMAPI Launcher $version (build $GITHUB_RUN_NUMBER)" --generate-notes
           fi
