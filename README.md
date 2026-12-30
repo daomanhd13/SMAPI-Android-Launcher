@@ -32,8 +32,8 @@ and boots a custom Mono runtime — all from a small Material 3 interface. No mo
 no PC, no reinstalling the game.
 
 > [!NOTE]
-> This project only works with the **official Stardew Valley app from the Play Store or Galaxy Store**.
-> Modified or pirated game builds are not supported.
+> This project  works with the **Stardew Valley app from the apk**.
+> Modified or pirated game builds are supported.
 
 ## Screenshots
 
